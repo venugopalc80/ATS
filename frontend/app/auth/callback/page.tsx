@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 
 function safeNext(value: string | null) {
@@ -11,7 +11,6 @@ function safeNext(value: string | null) {
 
 export default function AuthCallbackPage() {
   const router = useRouter();
-  const searchParams = useSearchParams();
   const [message, setMessage] = useState("Confirming your email address…");
   const [failed, setFailed] = useState(false);
 
@@ -19,9 +18,10 @@ export default function AuthCallbackPage() {
     let active = true;
 
     async function completeAuthentication() {
-      const next = safeNext(searchParams.get("next"));
-      const authError = searchParams.get("error_description") || searchParams.get("error");
-      const code = searchParams.get("code");
+      const params = new URLSearchParams(window.location.search);
+      const next = safeNext(params.get("next"));
+      const authError = params.get("error_description") || params.get("error");
+      const code = params.get("code");
 
       if (authError) {
         if (!active) return;
@@ -55,7 +55,7 @@ export default function AuthCallbackPage() {
 
     void completeAuthentication();
     return () => { active = false; };
-  }, [router, searchParams]);
+  }, [router]);
 
   return (
     <main className="auth-page">
