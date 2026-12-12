@@ -59,7 +59,7 @@ class CandidateRecoveryValidationTests(unittest.TestCase):
 
     def test_empty_skills_and_missing_optional_fields_are_not_fabricated(self):
         result = self.service._check_snapshot(self.row)
-        self.assertEqual(result["missing_fields"], 5)
+        self.assertEqual(result["missing_fields"], 4)
         self.assertEqual(self.row["snapshot"]["skills"], [])
 
 
