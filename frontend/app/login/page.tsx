@@ -38,7 +38,7 @@ export default function LoginPage() {
         const { data, error } = await supabase.auth.signUp({
           email,
           password,
-          options: { data: { full_name: name }, emailRedirectTo: getSafeNextPath() ? window.location.origin + getSafeNextPath() : undefined },
+          options: { data: { full_name: name }, emailRedirectTo: `${window.location.origin}/auth/callback${getSafeNextPath() ? `?next=${encodeURIComponent(getSafeNextPath())}` : ""}` },
         });
         if (error) throw error;
 
@@ -77,7 +77,7 @@ export default function LoginPage() {
     setResending(true);
     setMessage("");
     try {
-      const { error } = await supabase.auth.resend({ type: "signup", email: email.trim() });
+      const { error } = await supabase.auth.resend({ type: "signup", email: email.trim(), options: { emailRedirectTo: `${window.location.origin}/auth/callback` } });
       if (error) throw error;
       setResendAvailableAt(Date.now() + 60000);
       setMessageType("success");
