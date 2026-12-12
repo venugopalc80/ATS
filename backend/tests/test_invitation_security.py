@@ -232,3 +232,42 @@ class InvitationPermissionBoundaryTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             me.OrganizationInviteCreate(email="new.member@example.com", role="super_admin")
 
+    def test_rbac_policy_targets_are_created_by_the_repository_migration_history(self):
+        root = Path(__file__).resolve().parents[2]
+        migrations = root / "supabase/migrations"
+        created_tables = set()
+        for migration_file in migrations.glob("*.sql"):
+            sql = migration_file.read_text()
+            created_tables.update(
+                match.group(1).lower()
+                for match in re.finditer(
+                    r"create\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?(?:(?:public|private)\\.)?([a-z_][a-z0-9_]*)",
+                    sql,
+                    flags=re.IGNORECASE,
+                )
+            )
+
+        rbac = (migrations / "20261102043721_resource_level_access_control_v2.sql").read_text()
+        targets = {
+            match.group(1).lower()
+            for match in re.finditer(
+                r"(?:drop\\s+policy\\s+if\\s+exists\\s+[^\\s]+\\s+on|create\\s+policy\\s+[^\\s]+\\s+on|alter\\s+table|revoke\\s+all\\s+privileges\\s+on\\s+table)\\s+public\\.([a-z_][a-z0-9_]*)",
+                rbac,
+                flags=re.IGNORECASE,
+            )
+        }
+        missing = sorted(targets - created_tables)
+        self.assertEqual(missing, [], f"RBAC migration targets tables with no schema migration: {missing}")
+
+    def test_audit_event_resource_check_uses_application_then_organisation_arguments(self):
+        root = Path(__file__).resolve().parents[2]
+        migration = (root / "supabase/migrations/20261102043721_resource_level_access_control_v2.sql").read_text()
+        self.assertIn(
+            "private.can_access_application(entity_id, organization_id, auth.uid())",
+            migration,
+        )
+        self.assertNotIn(
+            "private.can_access_application(organization_id, entity_id, auth.uid())",
+            migration,
+        )
+
