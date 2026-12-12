@@ -241,7 +241,7 @@ class InvitationPermissionBoundaryTests(unittest.IsolatedAsyncioTestCase):
             created_tables.update(
                 match.group(1).lower()
                 for match in re.finditer(
-                    r"create\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?(?:(?:public|private)\\.)?([a-z_][a-z0-9_]*)",
+                    r"create\s+table\s+(?:if\s+not\s+exists\s+)?(?:(?:public|private)\.)?([a-z_][a-z0-9_]*)",
                     sql,
                     flags=re.IGNORECASE,
                 )
@@ -251,7 +251,7 @@ class InvitationPermissionBoundaryTests(unittest.IsolatedAsyncioTestCase):
         targets = {
             match.group(1).lower()
             for match in re.finditer(
-                r"(?:drop\\s+policy\\s+if\\s+exists\\s+[^\\s]+\\s+on|create\\s+policy\\s+[^\\s]+\\s+on|alter\\s+table|revoke\\s+all\\s+privileges\\s+on\\s+table)\\s+public\\.([a-z_][a-z0-9_]*)",
+                r"(?:drop\s+policy\s+if\s+exists\s+[^\s]+\s+on|create\s+policy\s+[^\s]+\s+on|alter\s+table|revoke\s+all\s+privileges\s+on\s+table)\s+public\.([a-z_][a-z0-9_]*)",
                 rbac,
                 flags=re.IGNORECASE,
             )
