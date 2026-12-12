@@ -233,6 +233,7 @@ class InvitationPermissionBoundaryTests(unittest.IsolatedAsyncioTestCase):
             me.OrganizationInviteCreate(email="new.member@example.com", role="super_admin")
 
     def test_rbac_policy_targets_are_created_by_the_repository_migration_history(self):
+        """Fail CI if RBAC references tables without a checked-in schema migration."""
         root = Path(__file__).resolve().parents[2]
         migrations = root / "supabase/migrations"
         created_tables = set()
