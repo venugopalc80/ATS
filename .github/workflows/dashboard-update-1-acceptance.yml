@@ -1,6 +1,13 @@
 name: Dashboard Update 1 Acceptance
 
 on:
+  push:
+    branches:
+      - feat/aqerith-permission-management-v1
+    paths:
+      - "backend/**"
+      - "frontend/**"
+      - ".github/workflows/dashboard-update-1-acceptance.yml"
   pull_request:
     paths:
       - "backend/**"
@@ -10,6 +17,20 @@ on:
 jobs:
   backend-tests:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: ats_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d ats_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -21,10 +42,12 @@ jobs:
           cache-dependency-path: backend/requirements.txt
       - name: Install backend dependencies
         run: python -m pip install -r backend/requirements.txt
-      - name: Run backend unit tests
+      - name: Run backend unit and PostgreSQL integration tests
         working-directory: backend
         env:
           PYTHONPATH: .
+          ATS_INTEGRATION_TESTS: "1"
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/ats_test
         run: python -m unittest discover -s tests -v
 
   frontend-checks:
