@@ -248,7 +248,7 @@ class InvitationPermissionBoundaryTests(unittest.IsolatedAsyncioTestCase):
             created_before_or_during_rbac.update(
                 match.group(1).lower()
                 for match in re.finditer(
-                    r"create\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?(?:(?:public|private)\\.)?([a-z_][a-z0-9_]*)",
+                    r"create\s+table\s+(?:if\s+not\s+exists\s+)?(?:(?:public|private)\.)?([a-z_][a-z0-9_]*)",
                     sql,
                     flags=re.IGNORECASE,
                 )
@@ -258,7 +258,7 @@ class InvitationPermissionBoundaryTests(unittest.IsolatedAsyncioTestCase):
         targets = {
             match.group(1).lower()
             for match in re.finditer(
-                r"(?:drop\\s+policy\\s+if\\s+exists\\s+[^\\s]+\\s+on|create\\s+policy\\s+[^\\s]+\\s+on|alter\\s+table|revoke\\s+all\\s+privileges\\s+on\\s+table)\\s+public\\.([a-z_][a-z0-9_]*)",
+                r"(?:drop\s+policy\s+if\s+exists\s+[^\s]+\s+on|create\s+policy\s+[^\s]+\s+on|alter\s+table|revoke\s+all\s+privileges\s+on\s+table)\s+public\.([a-z_][a-z0-9_]*)",
                 rbac,
                 flags=re.IGNORECASE,
             )
@@ -275,7 +275,7 @@ class InvitationPermissionBoundaryTests(unittest.IsolatedAsyncioTestCase):
         versions = [
             path.name[:14]
             for path in migrations.glob("*.sql")
-            if re.match(r"^\\d{14}_", path.name)
+            if re.match(r"^\d{14}_", path.name)
         ]
         duplicates = sorted({version for version in versions if versions.count(version) > 1})
         self.assertEqual(duplicates, [], f"Duplicate Supabase migration versions: {duplicates}")
