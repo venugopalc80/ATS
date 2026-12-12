@@ -51,6 +51,26 @@ do update set last_value = greatest(
     excluded.last_value
 );
 
+-- Stop before index creation if historical requisition references collide.
+do $
+declare
+  duplicate_groups bigint;
+begin
+  select count(*) into duplicate_groups
+  from (
+    select organization_id, job_code
+    from public.jobs
+    where job_code is not null and btrim(job_code) <> ''
+    group by organization_id, job_code
+    having count(*) > 1
+  ) duplicates;
+  if duplicate_groups > 0 then
+    raise exception
+      'Job reference preflight failed: % duplicate organisation/job-code groups exist. Reconcile them before retrying this migration.',
+      duplicate_groups;
+  end if;
+end $;
+
 create unique index if not exists jobs_organization_job_code_unique
     on public.jobs (organization_id, job_code)
     where job_code is not null;
