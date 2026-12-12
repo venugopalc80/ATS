@@ -1,6 +1,10 @@
 import unittest
+from datetime import datetime, timezone
 from uuid import uuid4
 
+from pydantic import ValidationError
+
+from app.schemas.candidate_recovery import RecoveryApprovalIn, RecoveryBatchCreate
 from app.services.candidate_recovery_service import CandidateRecoveryService
 
 
@@ -57,10 +61,42 @@ class CandidateRecoveryValidationTests(unittest.TestCase):
         self.assertFalse(result["eligible"])
         self.assertIn("country_code_requires_review", result["blockers"])
 
+    def test_lowercase_country_code_is_blocked_for_manual_review(self):
+        self.row["snapshot"]["country_code"] = "gb"
+        result = self.service._check_snapshot(self.row)
+        self.assertFalse(result["eligible"])
+        self.assertIn("country_code_requires_review", result["blockers"])
+
     def test_empty_skills_and_missing_optional_fields_are_not_fabricated(self):
         result = self.service._check_snapshot(self.row)
         self.assertEqual(result["missing_fields"], 4)
         self.assertEqual(self.row["snapshot"]["skills"], [])
+
+    def test_approval_requires_explicit_retention_date(self):
+        with self.assertRaises(ValidationError):
+            RecoveryApprovalIn(
+                approval_status="approved",
+                lawful_basis="Legitimate interests",
+                processing_purpose="Historical recruitment record review",
+                privacy_notice_version="v1",
+                retention_rule="Delete after the documented retention period",
+            )
+
+    def test_approval_requires_timezone_aware_retention_date(self):
+        with self.assertRaises(ValidationError):
+            RecoveryApprovalIn(
+                approval_status="approved",
+                lawful_basis="Legitimate interests",
+                processing_purpose="Historical recruitment record review",
+                privacy_notice_version="v1",
+                retention_rule="Delete after the documented retention period",
+                retention_until=datetime(2027, 1, 1),
+            )
+
+    def test_batch_rejects_duplicate_candidate_ids(self):
+        candidate_id = uuid4()
+        with self.assertRaises(ValidationError):
+            RecoveryBatchCreate(candidate_ids=[candidate_id, candidate_id])
 
 
 if __name__ == "__main__":
