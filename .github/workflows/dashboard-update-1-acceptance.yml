@@ -1,6 +1,13 @@
 name: Dashboard Update 1 Acceptance
 
 on:
+  push:
+    branches:
+      - feat/aqerith-permission-management-v1
+    paths:
+      - "backend/**"
+      - "frontend/**"
+      - ".github/workflows/dashboard-update-1-acceptance.yml"
   pull_request:
     paths:
       - "backend/**"
