@@ -148,7 +148,11 @@ class DashboardEndpointTests(unittest.IsolatedAsyncioTestCase):
             vacancy_query[1],
             [USER, local_today, "Europe/London", ORG, USER],
         )
-        month_query = next((sql, params) for sql, params in cursor.queries if "from public.placements" in sql and "created_at >= %s" in sql)
+        month_query = next(
+            (sql, params) for sql, params in cursor.queries
+            if "select count(*)::int as total from public.placements" in sql
+            and "created_at >= %s" in sql
+        )
         self.assertEqual(month_query[1][0], ORG)
         expected_month_start, _ = dashboard_router.organisation_date_bounds_utc(
             "Europe/London", local_today.replace(day=1)
