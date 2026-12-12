@@ -76,7 +76,7 @@ class FakeCursor:
                 "scheduled_at": datetime(2026, 10, 13, 10, tzinfo=timezone.utc),
                 "status": "scheduled",
             }]
-        if "from public.offers o" in self.sql:
+        if "select o.id,o.application_id,o.title,o.expires_at,o.status" in self.sql:
             return [{
                 "id": OFFER, "application_id": "app-2", "title": "Offer for Analyst",
                 "expires_at": datetime(2026, 10, 14, 12, tzinfo=timezone.utc), "status": "sent",
