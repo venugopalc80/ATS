@@ -283,8 +283,8 @@ class InvitationPermissionBoundaryTests(unittest.IsolatedAsyncioTestCase):
     def test_placements_schema_is_represented_before_workflow_audit_trigger(self):
         root = Path(__file__).resolve().parents[2]
         migrations = root / "supabase/migrations"
-        placements = migrations / "007_placements.sql"
-        audit = migrations / "008_workflow_audit_actor.sql"
+        placements = migrations / "20261004173641_007_placements.sql"
+        audit = migrations / "20261005193908_workflow_audit_actor.sql"
         self.assertTrue(placements.exists(), "The placements table migration must be checked in")
         self.assertTrue(audit.exists(), "The workflow audit migration must be checked in")
         self.assertLess(placements.name, audit.name)
