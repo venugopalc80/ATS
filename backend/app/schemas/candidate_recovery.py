@@ -11,7 +11,8 @@ class RecoveryApprovalIn(BaseModel):
     processing_purpose: str = Field(min_length=3, max_length=1000)
     privacy_notice_version: str = Field(min_length=1, max_length=120)
     retention_rule: str = Field(min_length=3, max_length=1000)
-    retention_until: datetime | None = None
+    retention_until: datetime
+    duplicate_review_completed: bool = False
     decision_reference: str | None = Field(default=None, max_length=200)
 
     @field_validator("lawful_basis", "processing_purpose", "privacy_notice_version", "retention_rule")
