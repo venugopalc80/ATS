@@ -23,6 +23,13 @@ class RecoveryApprovalIn(BaseModel):
             raise ValueError("This field cannot be blank")
         return cleaned
 
+    @field_validator("retention_until")
+    @classmethod
+    def retention_date_must_include_timezone(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Retention date must include a timezone")
+        return value
+
 
 class RecoveryBatchCreate(BaseModel):
     candidate_ids: list[UUID] = Field(min_length=1, max_length=100)
