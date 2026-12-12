@@ -577,14 +577,8 @@ for select to authenticated using (user_id = auth.uid() or private.has_organizat
 create policy application_access_assignments_member_read on public.application_access_assignments
 for select to authenticated using (user_id = auth.uid() or private.has_organization_wide_access(organization_id));
 
--- Candidate communications inherit the candidate's resource boundary.
-drop policy if exists candidate_communications_member_read on public.candidate_communications;
-drop policy if exists candidate_communications_permission_read on public.candidate_communications;
-create policy candidate_communications_resource_read on public.candidate_communications
-for select to authenticated
-using (public.is_org_member(organization_id)
-  and public.has_effective_org_permission(organization_id, 'candidates.communicate')
-  and private.can_access_candidate(candidate_id, organization_id));
+-- Candidate communications resource policy is installed by the later Engage migration,
+-- after public.candidate_communications has been created.
 
 -- Private bucket policies: object paths are organization_id/candidate_id/document_id.ext.
 drop policy if exists candidate_documents_authenticated_read on storage.objects;
