@@ -92,19 +92,9 @@ async def create_recovery_batch(
 ):
     _authorize(user_id, organization_id)
     try:
-        batch_id = await recovery_service.create_batch(
+        return await recovery_service.create_batch(
             organization_id, user_id, payload.candidate_ids
         )
-        return {
-            "batch_id": batch_id,
-            "organization_id": organization_id,
-            "batch_status": "prepared",
-            "requested_count": len(payload.candidate_ids),
-            "recovered_count": 0,
-            "failed_count": 0,
-            "created_at": None,
-            "completed_at": None,
-        }
     except RecoveryValidationError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (DatabaseConfigurationError, DatabaseConnectionError) as exc:
