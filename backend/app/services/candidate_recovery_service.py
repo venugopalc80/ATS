@@ -5,17 +5,11 @@ from uuid import UUID
 
 from app.db import get_connection
 
-REQUIRED_FIELDS = ("first_name", "status")
 REVIEW_FIELDS = (
     "first_name", "last_name", "email", "phone", "city", "region",
     "country_code", "current_title", "years_experience", "skills",
 )
 VALID_STATUSES = {"active", "inactive", "placed", "do_not_contact"}
-CANDIDATE_COLUMNS = (
-    "id, organization_id, first_name, last_name, email, phone, city, region, "
-    "country_code, status, current_title, years_experience, skills, "
-    "consent_recorded_at, consent_purpose, retention_until, created_at, updated_at"
-)
 
 
 class RecoveryValidationError(ValueError):
@@ -31,8 +25,6 @@ class CandidateRecoveryService:
             1 for field in REVIEW_FIELDS
             if snapshot.get(field) not in (None, "", [])
         )
-        missing = len(REVIEW_FIELDS) - present
-
         if row["recovery_status"] != "approved_for_recovery":
             blockers.append("approval_required")
         if not snapshot.get("first_name") or not str(snapshot["first_name"]).strip():
@@ -40,7 +32,12 @@ class CandidateRecoveryService:
         if snapshot.get("status") not in VALID_STATUSES:
             blockers.append("invalid_status")
         code = snapshot.get("country_code")
-        if code and (not isinstance(code, str) or len(code) != 2 or not code.isalpha() or code.upper() == "UN"):
+        if code and (
+            not isinstance(code, str)
+            or len(code) != 2
+            or not code.isalpha()
+            or code.upper() == "UN"
+        ):
             blockers.append("country_code_requires_review")
         if not snapshot.get("email"):
             flags.append("email_missing")
@@ -59,8 +56,48 @@ class CandidateRecoveryService:
             "blockers": blockers,
             "flags": flags,
             "present_fields": present,
-            "missing_fields": missing,
+            "missing_fields": len(REVIEW_FIELDS) - present,
         }
+
+    def _email_duplicates(
+        self, cursor: Any, organization_id: UUID, candidate_id: UUID, email: str | None
+    ) -> bool:
+        if not email or not email.strip():
+            return False
+        cursor.execute(
+            """
+            select exists (
+                select 1
+                from private.recovered_candidate_snapshots
+                where organization_id=%s
+                  and candidate_id<>%s
+                  and lower(trim(coalesce(snapshot->>'email',''))) = lower(trim(%s))
+            ) or exists (
+                select 1
+                from public.candidates
+                where organization_id=%s
+                  and id<>%s
+                  and lower(trim(coalesce(email,''))) = lower(trim(%s))
+            ) as duplicate
+            """,
+            [organization_id, candidate_id, email, organization_id, candidate_id, email],
+        )
+        return bool(cursor.fetchone()["duplicate"])
+
+    def _latest_approval(
+        self, cursor: Any, organization_id: UUID, candidate_id: UUID
+    ) -> dict[str, Any] | None:
+        cursor.execute(
+            """
+            select approval_status, duplicate_review_completed, retention_until
+            from private.candidate_recovery_approvals
+            where candidate_id=%s and organization_id=%s
+            order by reviewed_at desc
+            limit 1
+            """,
+            [candidate_id, organization_id],
+        )
+        return cursor.fetchone()
 
     async def summary(self, organization_id: UUID) -> dict[str, Any]:
         with get_connection() as connection:
@@ -95,7 +132,15 @@ class CandidateRecoveryService:
                     """,
                     [organization_id, limit, offset],
                 )
-                return [self._check_snapshot(row) for row in cursor.fetchall()]
+                results = []
+                for row in cursor.fetchall():
+                    result = self._check_snapshot(row)
+                    if self._email_duplicates(
+                        cursor, organization_id, row["candidate_id"], row["snapshot"].get("email")
+                    ):
+                        result["flags"].append("duplicate_email_requires_review")
+                    results.append(result)
+                return results
 
     async def candidate_check(
         self, organization_id: UUID, candidate_id: UUID
@@ -111,7 +156,14 @@ class CandidateRecoveryService:
                     [organization_id, candidate_id],
                 )
                 row = cursor.fetchone()
-                return self._check_snapshot(row) if row else None
+                if row is None:
+                    return None
+                result = self._check_snapshot(row)
+                if self._email_duplicates(
+                    cursor, organization_id, candidate_id, row["snapshot"].get("email")
+                ):
+                    result["flags"].append("duplicate_email_requires_review")
+                return result
 
     async def record_approval(
         self,
@@ -142,15 +194,16 @@ class CandidateRecoveryService:
                         candidate_id, organization_id, reviewer_user_id,
                         approval_status, lawful_basis, processing_purpose,
                         privacy_notice_version, retention_rule, retention_until,
-                        decision_reference
-                    ) values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                        duplicate_review_completed, decision_reference
+                    ) values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                     returning id
                     """,
                     [
                         candidate_id, organization_id, reviewer_user_id,
                         approval["approval_status"], approval["lawful_basis"],
                         approval["processing_purpose"], approval["privacy_notice_version"],
-                        approval["retention_rule"], approval.get("retention_until"),
+                        approval["retention_rule"], approval["retention_until"],
+                        approval.get("duplicate_review_completed", False),
                         approval.get("decision_reference"),
                     ],
                 )
@@ -172,7 +225,7 @@ class CandidateRecoveryService:
 
     async def create_batch(
         self, organization_id: UUID, initiated_by: UUID, candidate_ids: list[UUID]
-    ) -> UUID:
+    ) -> dict[str, Any]:
         with get_connection() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -193,19 +246,13 @@ class CandidateRecoveryService:
                         raise RecoveryValidationError(
                             "candidate_not_eligible:" + ",".join(check["blockers"])
                         )
-                    cursor.execute(
-                        """
-                        select 1
-                        from private.candidate_recovery_approvals
-                        where candidate_id=%s and organization_id=%s
-                          and approval_status='approved'
-                        order by reviewed_at desc
-                        limit 1
-                        """,
-                        [row["candidate_id"], organization_id],
-                    )
-                    if cursor.fetchone() is None:
+                    approval = self._latest_approval(cursor, organization_id, row["candidate_id"])
+                    if approval is None or approval["approval_status"] != "approved":
                         raise RecoveryValidationError("privacy_approval_evidence_missing")
+                    if self._email_duplicates(
+                        cursor, organization_id, row["candidate_id"], row["snapshot"].get("email")
+                    ) and not approval["duplicate_review_completed"]:
+                        raise RecoveryValidationError("duplicate_email_review_required")
                     cursor.execute(
                         "select 1 from public.candidates where id=%s",
                         [row["candidate_id"]],
@@ -217,26 +264,40 @@ class CandidateRecoveryService:
                     insert into private.candidate_recovery_batches
                         (organization_id, initiated_by, requested_count)
                     values (%s,%s,%s)
-                    returning id
+                    returning id, created_at
                     """,
                     [organization_id, initiated_by, len(rows)],
                 )
-                batch_id = cursor.fetchone()["id"]
+                batch = cursor.fetchone()
+                batch_id = batch["id"]
                 for row in rows:
+                    flags = self._check_snapshot(row)["flags"]
+                    if self._email_duplicates(
+                        cursor, organization_id, row["candidate_id"], row["snapshot"].get("email")
+                    ):
+                        flags.append("duplicate_email_reviewed")
                     cursor.execute(
                         """
                         insert into private.candidate_recovery_items
                             (batch_id, candidate_id, source_event_id, validation_flags)
                         values (%s,%s,%s,%s)
                         """,
-                        [batch_id, row["candidate_id"], row["source_event_id"], self._check_snapshot(row)["flags"]],
+                        [batch_id, row["candidate_id"], row["source_event_id"], flags],
                     )
-                return batch_id
+                return {
+                    "batch_id": batch_id,
+                    "organization_id": organization_id,
+                    "batch_status": "prepared",
+                    "requested_count": len(rows),
+                    "recovered_count": 0,
+                    "failed_count": 0,
+                    "created_at": batch["created_at"],
+                    "completed_at": None,
+                }
 
     async def execute_batch(
         self, organization_id: UUID, batch_id: UUID, actor_user_id: UUID
     ) -> dict[str, Any]:
-        # Load batch scope first. Each candidate is then handled in its own transaction.
         with get_connection() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -244,6 +305,7 @@ class CandidateRecoveryService:
                     select id, batch_status
                     from private.candidate_recovery_batches
                     where id=%s and organization_id=%s
+                    for update
                     """,
                     [batch_id, organization_id],
                 )
@@ -275,10 +337,8 @@ class CandidateRecoveryService:
                     """,
                     [batch_id],
                 )
-                candidate_ids = [r["candidate_id"] for r in cursor.fetchall()]
+                candidate_ids = [row["candidate_id"] for row in cursor.fetchall()]
 
-        recovered = 0
-        failed = 0
         for candidate_id in candidate_ids:
             try:
                 with get_connection() as connection:
@@ -299,18 +359,13 @@ class CandidateRecoveryService:
                         check = self._check_snapshot(archive)
                         if not check["eligible"]:
                             raise RecoveryValidationError("candidate_no_longer_eligible")
-                        cursor.execute(
-                            """
-                            select 1
-                            from private.candidate_recovery_approvals
-                            where candidate_id=%s and organization_id=%s
-                              and approval_status='approved'
-                            order by reviewed_at desc limit 1
-                            """,
-                            [candidate_id, organization_id],
-                        )
-                        if cursor.fetchone() is None:
+                        approval = self._latest_approval(cursor, organization_id, candidate_id)
+                        if approval is None or approval["approval_status"] != "approved":
                             raise RecoveryValidationError("privacy_approval_missing")
+                        if self._email_duplicates(
+                            cursor, organization_id, candidate_id, archive["snapshot"].get("email")
+                        ) and not approval["duplicate_review_completed"]:
+                            raise RecoveryValidationError("duplicate_email_review_required")
                         cursor.execute(
                             "select 1 from public.organizations where id=%s",
                             [organization_id],
@@ -344,11 +399,11 @@ class CandidateRecoveryService:
                             "skills": snapshot.get("skills") or [],
                             "consent_recorded_at": snapshot.get("consent_recorded_at"),
                             "consent_purpose": snapshot.get("consent_purpose"),
-                            "retention_until": snapshot.get("retention_until"),
+                            "retention_until": approval["retention_until"],
                             "created_at": archive["original_created_at"],
                             "updated_at": snapshot.get("updated_at") or archive["original_created_at"],
                         }
-                        columns = list(values.keys())
+                        columns = list(values)
                         placeholders = ", ".join(["%s"] * len(columns))
                         cursor.execute(
                             f"insert into public.candidates ({', '.join(columns)}) values ({placeholders})",
@@ -372,39 +427,51 @@ class CandidateRecoveryService:
                             """,
                             [candidate_id, organization_id],
                         )
-                recovered += 1
+            except RecoveryValidationError as exc:
+                self._mark_item_failed(batch_id, candidate_id, str(exc))
             except Exception as exc:
-                failed += 1
-                error_code = str(exc).split(":")[0][:120] or "recovery_failed"
-                with get_connection() as connection:
-                    with connection.cursor() as cursor:
-                        cursor.execute(
-                            """
-                            update private.candidate_recovery_items
-                            set item_status='failed', error_code=%s, processed_at=now()
-                            where batch_id=%s and candidate_id=%s
-                            """,
-                            [error_code, batch_id, candidate_id],
-                        )
+                self._mark_item_failed(batch_id, candidate_id, type(exc).__name__)
 
-        final_status = "completed_with_errors" if failed else "completed"
         with get_connection() as connection:
             with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    select
+                        count(*) filter (where item_status='recovered')::int as recovered_count,
+                        count(*) filter (where item_status='failed')::int as failed_count
+                    from private.candidate_recovery_items
+                    where batch_id=%s
+                    """,
+                    [batch_id],
+                )
+                counts = cursor.fetchone()
+                final_status = "completed_with_errors" if counts["failed_count"] else "completed"
                 cursor.execute(
                     """
                     update private.candidate_recovery_batches
                     set batch_status=%s, recovered_count=%s, failed_count=%s, completed_at=now()
                     where id=%s and organization_id=%s
-                    returning batch_status
                     """,
-                    [final_status, recovered, failed, batch_id, organization_id],
+                    [final_status, counts["recovered_count"], counts["failed_count"], batch_id, organization_id],
                 )
         return {
             "batch_id": batch_id,
             "batch_status": final_status,
-            "recovered_count": recovered,
-            "failed_count": failed,
+            "recovered_count": counts["recovered_count"],
+            "failed_count": counts["failed_count"],
         }
+
+    def _mark_item_failed(self, batch_id: UUID, candidate_id: UUID, error_code: str) -> None:
+        with get_connection() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    update private.candidate_recovery_items
+                    set item_status='failed', error_code=%s, processed_at=now()
+                    where batch_id=%s and candidate_id=%s
+                    """,
+                    [error_code[:120], batch_id, candidate_id],
+                )
 
 
 recovery_service = CandidateRecoveryService()
