@@ -12,11 +12,10 @@ create table if not exists private.candidate_recovery_approvals (
     processing_purpose text not null check (length(trim(processing_purpose)) between 3 and 1000),
     privacy_notice_version text not null check (length(trim(privacy_notice_version)) between 1 and 120),
     retention_rule text not null check (length(trim(retention_rule)) between 3 and 1000),
-    retention_until timestamptz,
+    retention_until timestamptz not null,
+    duplicate_review_completed boolean not null default false,
     decision_reference text,
-    reviewed_at timestamptz not null default now(),
-    constraint candidate_recovery_retention_rule_chk
-        check (retention_until is not null or length(trim(retention_rule)) >= 3)
+    reviewed_at timestamptz not null default now()
 );
 
 create index if not exists candidate_recovery_approvals_candidate_reviewed_idx
