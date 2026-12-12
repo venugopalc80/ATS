@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import re
 from typing import Any
 from uuid import UUID
+
+from psycopg.types.json import Jsonb
 
 from app.db import get_connection
 
@@ -32,12 +36,7 @@ class CandidateRecoveryService:
         if snapshot.get("status") not in VALID_STATUSES:
             blockers.append("invalid_status")
         code = snapshot.get("country_code")
-        if code and (
-            not isinstance(code, str)
-            or len(code) != 2
-            or not code.isalpha()
-            or code.upper() == "UN"
-        ):
+        if code and (not isinstance(code, str) or re.fullmatch(r"[A-Z]{2}", code) is None or code == "UN"):
             blockers.append("country_code_requires_review")
         if not snapshot.get("email"):
             flags.append("email_missing")
@@ -59,30 +58,47 @@ class CandidateRecoveryService:
             "missing_fields": len(REVIEW_FIELDS) - present,
         }
 
-    def _email_duplicates(
-        self, cursor: Any, organization_id: UUID, candidate_id: UUID, email: str | None
-    ) -> bool:
-        if not email or not email.strip():
-            return False
-        cursor.execute(
-            """
-            select exists (
-                select 1
-                from private.recovered_candidate_snapshots
-                where organization_id=%s
-                  and candidate_id<>%s
-                  and lower(trim(coalesce(snapshot->>'email',''))) = lower(trim(%s))
-            ) or exists (
-                select 1
-                from public.candidates
-                where organization_id=%s
-                  and id<>%s
-                  and lower(trim(coalesce(email,''))) = lower(trim(%s))
-            ) as duplicate
-            """,
-            [organization_id, candidate_id, email, organization_id, candidate_id, email],
-        )
-        return bool(cursor.fetchone()["duplicate"])
+    def _contact_duplicates(
+        self, cursor: Any, organization_id: UUID, candidate_id: UUID,
+        email: str | None, phone: str | None
+    ) -> tuple[bool, bool]:
+        email_duplicate = False
+        phone_duplicate = False
+        if email and email.strip():
+            cursor.execute(
+                """
+                select exists (
+                    select 1 from private.recovered_candidate_snapshots
+                    where organization_id=%s and candidate_id<>%s
+                      and lower(trim(coalesce(snapshot->>'email',''))) = lower(trim(%s))
+                ) or exists (
+                    select 1 from public.candidates
+                    where organization_id=%s and id<>%s
+                      and lower(trim(coalesce(email,''))) = lower(trim(%s))
+                ) as duplicate
+                """,
+                [organization_id, candidate_id, email, organization_id, candidate_id, email],
+            )
+            email_duplicate = bool(cursor.fetchone()["duplicate"])
+        if phone and phone.strip():
+            cursor.execute(
+                """
+                select exists (
+                    select 1 from private.recovered_candidate_snapshots
+                    where organization_id=%s and candidate_id<>%s
+                      and regexp_replace(coalesce(snapshot->>'phone',''), '[^0-9]', '', 'g')
+                          = regexp_replace(%s, '[^0-9]', '', 'g')
+                ) or exists (
+                    select 1 from public.candidates
+                    where organization_id=%s and id<>%s
+                      and regexp_replace(coalesce(phone,''), '[^0-9]', '', 'g')
+                          = regexp_replace(%s, '[^0-9]', '', 'g')
+                ) as duplicate
+                """,
+                [organization_id, candidate_id, phone, organization_id, candidate_id, phone],
+            )
+            phone_duplicate = bool(cursor.fetchone()["duplicate"])
+        return email_duplicate, phone_duplicate
 
     def _latest_approval(
         self, cursor: Any, organization_id: UUID, candidate_id: UUID
@@ -135,10 +151,14 @@ class CandidateRecoveryService:
                 results = []
                 for row in cursor.fetchall():
                     result = self._check_snapshot(row)
-                    if self._email_duplicates(
-                        cursor, organization_id, row["candidate_id"], row["snapshot"].get("email")
-                    ):
+                    email_duplicate, phone_duplicate = self._contact_duplicates(
+                        cursor, organization_id, row["candidate_id"],
+                        row["snapshot"].get("email"), row["snapshot"].get("phone")
+                    )
+                    if email_duplicate:
                         result["flags"].append("duplicate_email_requires_review")
+                    if phone_duplicate:
+                        result["flags"].append("shared_phone_requires_review")
                     results.append(result)
                 return results
 
@@ -159,10 +179,14 @@ class CandidateRecoveryService:
                 if row is None:
                     return None
                 result = self._check_snapshot(row)
-                if self._email_duplicates(
-                    cursor, organization_id, candidate_id, row["snapshot"].get("email")
-                ):
+                email_duplicate, phone_duplicate = self._contact_duplicates(
+                    cursor, organization_id, candidate_id,
+                    row["snapshot"].get("email"), row["snapshot"].get("phone")
+                )
+                if email_duplicate:
                     result["flags"].append("duplicate_email_requires_review")
+                if phone_duplicate:
+                    result["flags"].append("shared_phone_requires_review")
                 return result
 
     async def record_approval(
@@ -172,6 +196,11 @@ class CandidateRecoveryService:
         reviewer_user_id: UUID,
         approval: dict[str, Any],
     ) -> UUID:
+        retention_until = approval["retention_until"]
+        if retention_until.tzinfo is None:
+            raise RecoveryValidationError("retention_until_must_include_timezone")
+        if retention_until <= datetime.now(timezone.utc):
+            raise RecoveryValidationError("retention_until_must_be_in_the_future")
         with get_connection() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(
@@ -249,10 +278,12 @@ class CandidateRecoveryService:
                     approval = self._latest_approval(cursor, organization_id, row["candidate_id"])
                     if approval is None or approval["approval_status"] != "approved":
                         raise RecoveryValidationError("privacy_approval_evidence_missing")
-                    if self._email_duplicates(
-                        cursor, organization_id, row["candidate_id"], row["snapshot"].get("email")
-                    ) and not approval["duplicate_review_completed"]:
-                        raise RecoveryValidationError("duplicate_email_review_required")
+                    email_duplicate, phone_duplicate = self._contact_duplicates(
+                        cursor, organization_id, row["candidate_id"],
+                        row["snapshot"].get("email"), row["snapshot"].get("phone")
+                    )
+                    if (email_duplicate or phone_duplicate) and not approval["duplicate_review_completed"]:
+                        raise RecoveryValidationError("duplicate_contact_review_required")
                     cursor.execute(
                         "select 1 from public.candidates where id=%s",
                         [row["candidate_id"]],
@@ -272,17 +303,19 @@ class CandidateRecoveryService:
                 batch_id = batch["id"]
                 for row in rows:
                     flags = self._check_snapshot(row)["flags"]
-                    if self._email_duplicates(
-                        cursor, organization_id, row["candidate_id"], row["snapshot"].get("email")
-                    ):
-                        flags.append("duplicate_email_reviewed")
+                    email_duplicate, phone_duplicate = self._contact_duplicates(
+                        cursor, organization_id, row["candidate_id"],
+                        row["snapshot"].get("email"), row["snapshot"].get("phone")
+                    )
+                    if email_duplicate or phone_duplicate:
+                        flags.append("duplicate_contact_reviewed")
                     cursor.execute(
                         """
                         insert into private.candidate_recovery_items
                             (batch_id, candidate_id, source_event_id, validation_flags)
                         values (%s,%s,%s,%s)
                         """,
-                        [batch_id, row["candidate_id"], row["source_event_id"], flags],
+                        [batch_id, row["candidate_id"], row["source_event_id"], Jsonb(flags)],
                     )
                 return {
                     "batch_id": batch_id,
@@ -362,10 +395,12 @@ class CandidateRecoveryService:
                         approval = self._latest_approval(cursor, organization_id, candidate_id)
                         if approval is None or approval["approval_status"] != "approved":
                             raise RecoveryValidationError("privacy_approval_missing")
-                        if self._email_duplicates(
-                            cursor, organization_id, candidate_id, archive["snapshot"].get("email")
-                        ) and not approval["duplicate_review_completed"]:
-                            raise RecoveryValidationError("duplicate_email_review_required")
+                        email_duplicate, phone_duplicate = self._contact_duplicates(
+                            cursor, organization_id, candidate_id,
+                            archive["snapshot"].get("email"), archive["snapshot"].get("phone")
+                        )
+                        if (email_duplicate or phone_duplicate) and not approval["duplicate_review_completed"]:
+                            raise RecoveryValidationError("duplicate_contact_review_required")
                         cursor.execute(
                             "select 1 from public.organizations where id=%s",
                             [organization_id],
