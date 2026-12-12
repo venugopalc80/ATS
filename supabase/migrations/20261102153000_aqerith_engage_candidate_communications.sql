@@ -42,3 +42,15 @@ on public.candidate_communications for select to authenticated
 using (public.is_org_member(organization_id));
 
 revoke insert, update, delete on public.candidate_communications from anon, authenticated;
+
+-- Replace the initial tenant-member read rule with the resource-level boundary.
+-- This migration runs after the RBAC helper functions and after the table exists.
+drop policy if exists candidate_communications_member_read on public.candidate_communications;
+drop policy if exists candidate_communications_permission_read on public.candidate_communications;
+create policy candidate_communications_resource_read on public.candidate_communications
+for select to authenticated
+using (
+  public.is_org_member(organization_id)
+  and public.has_effective_org_permission(organization_id, 'candidates.communicate')
+  and private.can_access_candidate(candidate_id, organization_id)
+);
