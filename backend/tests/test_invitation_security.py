@@ -196,3 +196,39 @@ class ReleaseConfigurationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class InvitationPermissionBoundaryTests(unittest.IsolatedAsyncioTestCase):
+    async def _assert_route_denies_before_database(self, operation):
+        with patch.object(me, "assert_org_permission", side_effect=HTTPException(status_code=403, detail="forbidden")) as permission, patch.object(me, "get_connection") as database:
+            with self.assertRaises(HTTPException) as caught:
+                await operation()
+        self.assertEqual(caught.exception.status_code, 403)
+        permission.assert_called_once_with(USER, ORG, "team.invite")
+        database.assert_not_called()
+
+    async def test_listing_invitations_requires_team_invite_permission(self):
+        await self._assert_route_denies_before_database(
+            lambda: me.list_organization_invitations(ORG, USER)
+        )
+
+    async def test_creating_invitation_requires_team_invite_permission(self):
+        await self._assert_route_denies_before_database(
+            lambda: me.create_organization_invitation(
+                ORG, me.OrganizationInviteCreate(email="new.member@example.com"), USER
+            )
+        )
+
+    async def test_resending_invitation_requires_team_invite_permission(self):
+        await self._assert_route_denies_before_database(
+            lambda: me.resend_organization_invitation(ORG, INVITATION, USER)
+        )
+
+    async def test_revoking_invitation_requires_team_invite_permission(self):
+        await self._assert_route_denies_before_database(
+            lambda: me.revoke_organization_invitation(ORG, INVITATION, USER)
+        )
+
+    def test_invitation_role_validation_rejects_unrecognised_roles(self):
+        with self.assertRaises(ValueError):
+            me.OrganizationInviteCreate(email="new.member@example.com", role="super_admin")
+
