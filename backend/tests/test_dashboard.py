@@ -144,8 +144,10 @@ class DashboardEndpointTests(unittest.IsolatedAsyncioTestCase):
         vacancy_query = next((sql, params) for sql, params in cursor.queries if "left join public.applications" in sql)
         self.assertIn("at time zone %s", vacancy_query[0])
         local_today = datetime.now(timezone.utc).astimezone(ZoneInfo("Europe/London")).date()
-        self.assertEqual(vacancy_query[1][0], local_today)
-        self.assertEqual(vacancy_query[1][1], "Europe/London")
+        self.assertEqual(
+            vacancy_query[1],
+            [USER, local_today, "Europe/London", ORG, USER],
+        )
         month_query = next((sql, params) for sql, params in cursor.queries if "from public.placements" in sql and "created_at >= %s" in sql)
         self.assertEqual(month_query[1][0], ORG)
         expected_month_start, _ = dashboard_router.organisation_date_bounds_utc(
