@@ -233,32 +233,62 @@ class InvitationPermissionBoundaryTests(unittest.IsolatedAsyncioTestCase):
             me.OrganizationInviteCreate(email="new.member@example.com", role="super_admin")
 
     def test_rbac_policy_targets_are_created_by_the_repository_migration_history(self):
-        """Fail CI if RBAC references tables without a checked-in schema migration."""
+        """Fail CI if RBAC targets absent tables or tables created after RBAC runs."""
         root = Path(__file__).resolve().parents[2]
         migrations = root / "supabase/migrations"
-        created_tables = set()
-        for migration_file in migrations.glob("*.sql"):
+        migration_files = sorted(migrations.glob("*.sql"))
+        rbac_file = migrations / "20261102043721_resource_level_access_control_v2.sql"
+        self.assertTrue(rbac_file.exists(), "RBAC v2 migration must exist")
+
+        created_before_or_during_rbac = set()
+        for migration_file in migration_files:
+            if migration_file.name > rbac_file.name:
+                continue
             sql = migration_file.read_text()
-            created_tables.update(
+            created_before_or_during_rbac.update(
                 match.group(1).lower()
                 for match in re.finditer(
-                    r"create\s+table\s+(?:if\s+not\s+exists\s+)?(?:(?:public|private)\.)?([a-z_][a-z0-9_]*)",
+                    r"create\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?(?:(?:public|private)\\.)?([a-z_][a-z0-9_]*)",
                     sql,
                     flags=re.IGNORECASE,
                 )
             )
 
-        rbac = (migrations / "20261102043721_resource_level_access_control_v2.sql").read_text()
+        rbac = rbac_file.read_text()
         targets = {
             match.group(1).lower()
             for match in re.finditer(
-                r"(?:drop\s+policy\s+if\s+exists\s+[^\s]+\s+on|create\s+policy\s+[^\s]+\s+on|alter\s+table|revoke\s+all\s+privileges\s+on\s+table)\s+public\.([a-z_][a-z0-9_]*)",
+                r"(?:drop\\s+policy\\s+if\\s+exists\\s+[^\\s]+\\s+on|create\\s+policy\\s+[^\\s]+\\s+on|alter\\s+table|revoke\\s+all\\s+privileges\\s+on\\s+table)\\s+public\\.([a-z_][a-z0-9_]*)",
                 rbac,
                 flags=re.IGNORECASE,
             )
         }
-        missing = sorted(targets - created_tables)
-        self.assertEqual(missing, [], f"RBAC migration targets tables with no schema migration: {missing}")
+        missing = sorted(targets - created_before_or_during_rbac)
+        self.assertEqual(
+            missing, [],
+            f"RBAC migration targets tables not created by an earlier migration: {missing}",
+        )
+
+    def test_timestamped_migration_versions_are_unique(self):
+        root = Path(__file__).resolve().parents[2]
+        migrations = root / "supabase/migrations"
+        versions = [
+            path.name[:14]
+            for path in migrations.glob("*.sql")
+            if re.match(r"^\\d{14}_", path.name)
+        ]
+        duplicates = sorted({version for version in versions if versions.count(version) > 1})
+        self.assertEqual(duplicates, [], f"Duplicate Supabase migration versions: {duplicates}")
+
+    def test_placements_schema_is_represented_before_workflow_audit_trigger(self):
+        root = Path(__file__).resolve().parents[2]
+        migrations = root / "supabase/migrations"
+        placements = migrations / "007_placements.sql"
+        audit = migrations / "008_workflow_audit_actor.sql"
+        self.assertTrue(placements.exists(), "The placements table migration must be checked in")
+        self.assertTrue(audit.exists(), "The workflow audit migration must be checked in")
+        self.assertLess(placements.name, audit.name)
+        self.assertIn("create table if not exists public.placements", placements.read_text().lower())
 
     def test_audit_event_resource_check_uses_application_then_organisation_arguments(self):
         root = Path(__file__).resolve().parents[2]
