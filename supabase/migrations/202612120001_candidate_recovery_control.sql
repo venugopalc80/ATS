@@ -69,3 +69,6 @@ revoke all on table private.candidate_recovery_items from public, anon, authenti
 grant select, insert, update on table private.candidate_recovery_approvals to service_role;
 grant select, insert, update on table private.candidate_recovery_batches to service_role;
 grant select, insert, update on table private.candidate_recovery_items to service_role;
+
+-- Recovery changes only the archive workflow state; the original snapshot remains immutable.
+grant update (recovery_status) on table private.recovered_candidate_snapshots to service_role;
